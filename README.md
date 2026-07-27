@@ -6,5 +6,8 @@ Scuffed Python code allowing the display of songs currently played with Netease 
 
 ## Setup
 1. Create a new application on discord developer portal: https://discord.com/developers/applications.
-2. Copy the application ID into the client_id field in the Python Script. Make sure you have the relevant libraries installed.
-3. Run the script. (Needs to change the song once for it to show up)
+2. Install the dependencies: `pip install -r requirements.txt`.
+3. Export the application ID (it is read from the environment, never hardcoded):
+   `export NETEASE_RPC_CLIENT_ID=123456789012345678`
+   Optionally override the log file location with `NETEASE_RPC_LOG_PATH`.
+4. Run the script: `python main.py`. (Needs to change the song once for it to show up)

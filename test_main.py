@@ -51,6 +51,22 @@ def test_epoch_convert_roundtrip():
     assert time.strftime(main.TIME_PATTERN, time.localtime(epoch)) == '2023-01-15 12:00:00'
 
 
+def test_epoch_convert_returns_int():
+    assert isinstance(main.epoch_convert('2023-01-15 12:30:45'), int)
+
+
+def test_epoch_convert_one_second_delta():
+    base = main.epoch_convert('2023-01-15 12:30:45')
+    later = main.epoch_convert('2023-01-15 12:30:46')
+    assert later - base == 1
+
+
+@pytest.mark.parametrize('bad', ['not a timestamp', '2023/01/15 12:30:45', ''])
+def test_epoch_convert_rejects_malformed_input(bad):
+    with pytest.raises(ValueError):
+        main.epoch_convert(bad)
+
+
 class FakeFile:
     """File-like object whose readline returns '' when no data is pending."""
 

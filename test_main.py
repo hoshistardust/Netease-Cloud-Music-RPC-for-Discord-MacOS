@@ -38,6 +38,34 @@ def test_parse_song_ignores_song_line_without_payload():
     assert main.parse_song('[2023-01-15 12:00:00] songName missing payload') is None
 
 
+def test_parse_song_ignores_malformed_payload():
+    assert main.parse_song('[2023-01-15 12:00:00] songName {"playId": "1", "song') is None
+
+
+def test_parse_song_tolerates_missing_and_invalid_fields():
+    payload = {'playId': '1', 'songName': 'Song', 'duration': 'not a number'}
+    song = main.parse_song('[2023-01-15 12:00:00] songName ' + json.dumps(payload))
+    assert song == main.Song(
+        name='Song',
+        artist='Unknown artist',
+        album='Unknown album',
+        image=None,
+        duration='0:00:00',
+    )
+
+
+@pytest.mark.parametrize('url', ['javascript:alert(1)', 'file:///etc/passwd', 'not a url', 7])
+def test_parse_song_rejects_non_http_images(url):
+    payload = dict(PAYLOAD, url=url)
+    assert main.parse_song('[2023-01-15 12:00:00] songName ' + json.dumps(payload)).image is None
+
+
+def test_parse_song_truncates_and_sanitizes_long_names():
+    payload = dict(PAYLOAD, songName='a\tb' + 'x' * 500)
+    song = main.parse_song('[2023-01-15 12:00:00] songName ' + json.dumps(payload))
+    assert song.name == ('a b' + 'x' * 500)[: main.MAX_FIELD_LENGTH]
+
+
 def test_line_timestamp_matches_epoch_convert():
     assert main.line_timestamp(LINE) == main.epoch_convert('2023-01-15 12:00:00')
 

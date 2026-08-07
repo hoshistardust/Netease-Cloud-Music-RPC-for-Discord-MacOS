@@ -170,9 +170,8 @@ class BrokenRPC(FakeRPC):
 
 
 def test_publish_or_reconnect_reconnects_after_broken_pipe(monkeypatch):
-    monkeypatch.setattr(main.time, 'sleep', lambda _: None)
     fresh = FakeRPC()
-    monkeypatch.setattr(main, 'connect', lambda client_id: fresh)
+    monkeypatch.setattr(main, 'reconnect', lambda client_id: fresh)
     broken = BrokenRPC(main.PipeClosed())
 
     result = main.publish_or_reconnect(broken, main.parse_song(LINE), None, 'id')
@@ -189,3 +188,21 @@ def test_publish_or_reconnect_keeps_client_when_discord_rejects_payload():
 
     assert result is rpc
     assert rpc.updates == []
+
+
+def test_reconnect_waits_for_discord_to_come_back(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(main.time, 'sleep', sleeps.append)
+    fresh = FakeRPC()
+    attempts = iter([main.DiscordNotFound(), main.DiscordNotFound(), fresh])
+
+    def fake_connect(client_id):
+        result = next(attempts)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(main, 'connect', fake_connect)
+
+    assert main.reconnect('id') is fresh
+    assert sleeps == [main.RECONNECT_DELAY] * 3

@@ -91,7 +91,10 @@ def follow(thefile: TextIO, path: Optional[str] = None) -> Iterator[str]:
         if path and _is_rotated(path, position):
             logger.info('Log file %s was rotated, reopening', path)
             thefile.close()
-            thefile = open(path, 'r')
+            try:
+                thefile = open(path, 'r')
+            except OSError as exc:
+                raise SystemExit(f'Could not reopen the rotated log at {path}: {exc}') from exc
             position = 0
             continue
 
@@ -142,18 +145,32 @@ def line_timestamp(line: str) -> Optional[int]:
 
 
 def connect(client_id: str) -> Presence:
-    """Connect to Discord, translating pypresence failures into clear exits."""
+    """Connect to Discord once.
+
+    Propagates DiscordNotFound so callers can decide whether to wait for
+    Discord or give up; a rejected client ID is never recoverable and exits.
+    """
     rpc = Presence(client_id)
     try:
         rpc.connect()
-    except DiscordNotFound as exc:
-        raise SystemExit(f'Discord is not running: {exc}') from exc
     except InvalidID as exc:
         raise SystemExit(
             f'Discord rejected client ID {client_id!r}. Check the application ID '
             f'from the developer portal: {exc}'
         ) from exc
     return rpc
+
+
+def reconnect(client_id: str) -> Presence:
+    """Wait for Discord to come back, retrying until it accepts a connection."""
+    while True:
+        time.sleep(RECONNECT_DELAY)
+        try:
+            return connect(client_id)
+        except DiscordNotFound as exc:
+            logger.warning(
+                'Discord is not available (%s), retrying in %ss', exc, RECONNECT_DELAY
+            )
 
 
 def publish(rpc: Presence, song: Song, start: Optional[int]) -> None:
@@ -166,29 +183,27 @@ def publish(rpc: Presence, song: Song, start: Optional[int]) -> None:
 
 
 def publish_or_reconnect(rpc: Presence, song: Song, start: Optional[int], client_id: str) -> Presence:
-    """Publish a presence update, reconnecting once if the Discord pipe died.
+    """Publish a presence update, reconnecting for as long as Discord is away.
 
     Returns the client to keep using, which may be a fresh connection.
     """
-    try:
-        publish(rpc, song, start)
-        return rpc
-    except (InvalidPipe, PipeClosed, ConnectionError) as exc:
-        logger.warning('Lost connection to Discord (%s), reconnecting', exc)
-    except DiscordError as exc:
-        # Discord refused this payload (e.g. a rejected cover URL); keep watching.
-        logger.error('Discord rejected the presence update for %r: %s', song.name, exc)
-        return rpc
+    while True:
+        try:
+            publish(rpc, song, start)
+            return rpc
+        except DiscordError as exc:
+            # Discord refused this payload (e.g. a rejected cover URL); keep watching.
+            logger.error('Discord rejected the presence update for %r: %s', song.name, exc)
+            return rpc
+        except (InvalidPipe, PipeClosed, ConnectionError) as exc:
+            logger.warning('Lost connection to Discord (%s), reconnecting', exc)
 
-    try:
-        rpc.close()
-    except (PyPresenceException, OSError) as exc:
-        logger.debug('Ignoring error while closing the dead connection: %s', exc)
+        try:
+            rpc.close()
+        except (PyPresenceException, OSError) as exc:
+            logger.debug('Ignoring error while closing the dead connection: %s', exc)
 
-    time.sleep(RECONNECT_DELAY)
-    rpc = connect(client_id)
-    publish(rpc, song, start)
-    return rpc
+        rpc = reconnect(client_id)
 
 
 def main() -> None:
@@ -204,7 +219,10 @@ def main() -> None:
             'https://discord.com/developers/applications.'
         )
 
-    rpc = connect(client_id)
+    try:
+        rpc = connect(client_id)
+    except DiscordNotFound as exc:
+        raise SystemExit(f'Discord is not running: {exc}') from exc
     logger.info('Connected to Discord, watching %s', log_path)
 
     try:

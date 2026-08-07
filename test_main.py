@@ -95,3 +95,114 @@ def test_publish_formats_presence_fields(start):
             'start': start,
         }
     ]
+
+
+def test_parse_song_raises_on_invalid_json():
+    with pytest.raises(main.LogFormatError, match='not valid JSON'):
+        main.parse_song('[2023-01-15 12:00:00] songName {"playId": "1", oops')
+
+
+def test_parse_song_raises_on_missing_field():
+    payload = {k: v for k, v in PAYLOAD.items() if k != 'albumName'}
+    with pytest.raises(main.LogFormatError, match='albumName'):
+        main.parse_song('[2023-01-15 12:00:00] songName ' + json.dumps(payload))
+
+
+def test_parse_song_raises_on_unusable_duration():
+    payload = dict(PAYLOAD, duration='not a number')
+    with pytest.raises(main.LogFormatError, match='duration'):
+        main.parse_song('[2023-01-15 12:00:00] songName ' + json.dumps(payload))
+
+
+def test_line_timestamp_ignores_unparsable_time():
+    assert main.line_timestamp('[not a date] songName') is None
+
+
+def test_follow_recovers_from_read_errors(monkeypatch):
+    monkeypatch.setattr(main.time, 'sleep', lambda _: None)
+
+    class FailingFile(FakeFile):
+        def readline(self):
+            if self.reads and self.reads[0] == 'boom':
+                self.reads.pop(0)
+                raise OSError('device not configured')
+            return super().readline()
+
+    handle = FailingFile(['boom', 'first\n'])
+    assert next(main.follow(handle)) == 'first\n'
+
+
+def test_follow_reopens_rotated_file(tmp_path, monkeypatch):
+    path = tmp_path / 'music.163.log'
+    path.write_text('old line\n' * 10)
+
+    def append():
+        with path.open('a') as handle:
+            handle.write('appended\n')
+
+    def rotate():
+        path.write_text('after rotation\n')
+
+    # follow() only polls while idle, so drive the file changes from sleep().
+    pending = iter([append, rotate])
+    monkeypatch.setattr(main.time, 'sleep', lambda _: next(pending, lambda: None)())
+
+    with open(path, 'r') as handle:
+        lines = main.follow(handle, str(path))
+        assert next(lines) == 'appended\n'
+        assert next(lines) == 'after rotation\n'
+
+
+class BrokenRPC(FakeRPC):
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+        self.closed = False
+
+    def update(self, **kwargs):
+        if self.error is not None:
+            error, self.error = self.error, None
+            raise error
+        super().update(**kwargs)
+
+    def close(self):
+        self.closed = True
+
+
+def test_publish_or_reconnect_reconnects_after_broken_pipe(monkeypatch):
+    fresh = FakeRPC()
+    monkeypatch.setattr(main, 'reconnect', lambda client_id: fresh)
+    broken = BrokenRPC(main.PipeClosed())
+
+    result = main.publish_or_reconnect(broken, main.parse_song(LINE), None, 'id')
+
+    assert result is fresh
+    assert broken.closed
+    assert len(fresh.updates) == 1
+
+
+def test_publish_or_reconnect_keeps_client_when_discord_rejects_payload():
+    rpc = BrokenRPC(main.DiscordError(1, 'bad image'))
+
+    result = main.publish_or_reconnect(rpc, main.parse_song(LINE), None, 'id')
+
+    assert result is rpc
+    assert rpc.updates == []
+
+
+def test_reconnect_waits_for_discord_to_come_back(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(main.time, 'sleep', sleeps.append)
+    fresh = FakeRPC()
+    attempts = iter([main.DiscordNotFound(), main.DiscordNotFound(), fresh])
+
+    def fake_connect(client_id):
+        result = next(attempts)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(main, 'connect', fake_connect)
+
+    assert main.reconnect('id') is fresh
+    assert sleeps == [main.RECONNECT_DELAY] * 3
